@@ -834,14 +834,20 @@ v3d_resource_create_with_modifiers(struct pipe_screen *pscreen,
                 should_tile = false;
 #endif
 
-        /* If using the old-school SCANOUT flag, we don't know what the screen
-         * might support other than linear. Just force linear.
+        /* If using the old-school SCANOUT flag without explicit modifiers,
+         * we don't know what the screen might support other than linear.
+         * But if the compositor provided explicit modifiers including UIF,
+         * trust those and allow tiling for better V3D sampling performance.
          */
-        if (tmpl->bind & PIPE_BIND_SCANOUT)
+        bool has_explicit_modifiers = !(count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID);
+        bool compositor_supports_uif = has_explicit_modifiers &&
+                drm_find_modifier(DRM_FORMAT_MOD_BROADCOM_UIF, modifiers, count);
+        
+        if ((tmpl->bind & PIPE_BIND_SCANOUT) && !compositor_supports_uif)
                 should_tile = false;
 
         /* No user-specified modifier; determine our own. */
-        if (count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID) {
+        if (!has_explicit_modifiers) {
                 rsc->tiled = should_tile;
         } else if (should_tile &&
                    drm_find_modifier(DRM_FORMAT_MOD_BROADCOM_UIF,
@@ -858,8 +864,12 @@ v3d_resource_create_with_modifiers(struct pipe_screen *pscreen,
 
         v3d_setup_slices(screen, rsc, 0, tmpl->bind & PIPE_BIND_SHARED);
 
-        if (screen->ro && (tmpl->bind & PIPE_BIND_SCANOUT)) {
-                assert(!rsc->tiled);
+        /* Only use renderonly path for LINEAR scanout buffers.
+         * When using UIF (tiled) with compositor explicit modifier support,
+         * allocate directly from V3D and let the compositor handle the
+         * LINEAR scanout conversion (e.g., gamescope's scanout copy).
+         */
+        if (screen->ro && (tmpl->bind & PIPE_BIND_SCANOUT) && !rsc->tiled) {
                 struct winsys_handle handle;
                 uint32_t scanout_height =
                         align(rsc->size + V3D_TFU_READAHEAD_SIZE, 4096) / 4096;
